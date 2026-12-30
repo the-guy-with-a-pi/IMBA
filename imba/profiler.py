@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 import psutil
 
@@ -139,6 +142,174 @@ def inspect_model_config(model_path: str | os.PathLike[str]) -> Dict[str, Any]:
         if key in config:
             result[key] = config[key]
     return result
+
+
+def discover_local_models(
+    search_path: str | os.PathLike[str],
+    max_depth: int = 8,
+) -> List[str]:
+    """Find local checkpoint folders below a search path.
+
+    Configuration completeness is reported separately by the UI. Requiring it
+    here would hide checkpoint-only folders the user may want to identify.
+    """
+    root = Path(search_path).expanduser()
+    if not root.exists():
+        raise FileNotFoundError(f"Model search path does not exist: {root}")
+    if not root.is_dir():
+        raise NotADirectoryError(f"Model search path is not a folder: {root}")
+
+    skipped_directories = {
+        ".git", ".cache", "__pycache__", "node_modules", "venv", ".venv"
+    }
+    found: List[str] = []
+    root_depth = len(root.parts)
+
+    def on_walk_error(error: OSError) -> None:
+        raise error
+
+    for current, directories, filenames in os.walk(
+        root, topdown=True, followlinks=False, onerror=on_walk_error
+    ):
+        folder = Path(current)
+        depth = len(folder.parts) - root_depth
+        directories[:] = [
+            name for name in directories
+            if name.casefold() not in skipped_directories
+            and depth < max_depth
+            and not (folder / name).is_symlink()
+        ]
+        weights = (
+            list(folder.glob("*.safetensors"))
+            + list(folder.glob("*.bin"))
+            + list(folder.glob("*.safetensors.index.json"))
+            + list(folder.glob("*.bin.index.json"))
+        )
+        if weights:
+            found.append(str(folder.resolve()))
+
+    return sorted(set(found), key=str.casefold)
+
+
+def recover_missing_model_config(
+    model_path: str | os.PathLike[str],
+    hub_cache: Optional[str | os.PathLike[str]] = None,
+) -> Tuple[bool, str]:
+    """Recover a missing config from an exact Hugging Face snapshot revision.
+
+    The downloader's local-dir cache records a revision and file manifest but
+    not its repository ID. Match that revision against standard Hugging Face
+    cache refs/snapshots, then fetch only the manifest-listed config and verify
+    its size and Git blob hash before saving it.
+    """
+    folder = Path(model_path).expanduser()
+    config_path = folder / "config.json"
+    if config_path.is_file():
+        return True, "config.json already exists"
+    if not folder.is_dir():
+        return False, f"model folder does not exist: {folder}"
+
+    tree_folder = folder / ".cache" / "huggingface" / "trees"
+    manifests: List[Tuple[str, Dict[str, Any]]] = []
+    try:
+        tree_files = sorted(tree_folder.glob("*.json"))
+    except OSError as error:
+        return False, f"could not read local Hugging Face manifest: {error}"
+    for tree_file in tree_files:
+        try:
+            with tree_file.open("r", encoding="utf-8") as file:
+                manifest = json.load(file)
+            entry = manifest.get("files", {}).get("config.json")
+        except (OSError, json.JSONDecodeError, AttributeError):
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("size"), int):
+            manifests.append((tree_file.stem, entry))
+    if not manifests:
+        return False, "no local Hugging Face snapshot manifest identifies a matching config"
+
+    cache_roots: List[Path] = []
+    if hub_cache is not None:
+        cache_roots.append(Path(hub_cache).expanduser())
+    else:
+        configured_cache = os.environ.get("HF_HUB_CACHE")
+        configured_home = os.environ.get("HF_HOME")
+        if configured_cache:
+            cache_roots.append(Path(configured_cache).expanduser())
+        if configured_home:
+            cache_roots.append(Path(configured_home).expanduser() / "hub")
+        cache_roots.append(Path.home() / ".cache" / "huggingface" / "hub")
+    cache_roots = list(dict.fromkeys(cache_roots))
+
+    matches: List[Tuple[str, str, Optional[Path]]] = []
+    for cache_root in cache_roots:
+        if not cache_root.is_dir():
+            continue
+        for repository in cache_root.glob("models--*"):
+            repository_id = repository.name[len("models--"):].replace("--", "/")
+            for revision, manifest_entry in manifests:
+                snapshot_config = repository / "snapshots" / revision / "config.json"
+                if snapshot_config.is_file():
+                    matches.append((repository_id, revision, snapshot_config))
+                    continue
+                refs = repository / "refs"
+                if refs.is_dir():
+                    for ref_file in refs.iterdir():
+                        try:
+                            ref_revision = ref_file.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            continue
+                        if ref_revision == revision:
+                            matches.append((repository_id, revision, None))
+                            break
+    if not matches:
+        return False, (
+            "the matching revision is known, but its source repository is not "
+            "present in the Hugging Face cache"
+        )
+
+    errors: List[str] = []
+    checked: Set[Tuple[str, str]] = set()
+    for repository_id, revision, snapshot_config in matches:
+        key = (repository_id, revision)
+        if key in checked:
+            continue
+        checked.add(key)
+        manifest_entry = next(
+            entry for manifest_revision, entry in manifests if manifest_revision == revision
+        )
+        try:
+            if snapshot_config is not None:
+                config_bytes = snapshot_config.read_bytes()
+            else:
+                url = (
+                    f"https://huggingface.co/{repository_id}/resolve/"
+                    f"{revision}/config.json?download=true"
+                )
+                request = Request(url, headers={"User-Agent": "IMBA/0.2"})
+                with urlopen(request, timeout=30) as response:
+                    config_bytes = response.read()
+            expected_size = manifest_entry["size"]
+            expected_blob = manifest_entry.get("blob_id")
+            actual_blob = hashlib.sha1(
+                b"blob " + str(len(config_bytes)).encode("ascii") + b"\0" + config_bytes
+            ).hexdigest()
+            if len(config_bytes) != expected_size:
+                raise ValueError(
+                    f"downloaded config size {len(config_bytes)} does not match "
+                    f"snapshot manifest size {expected_size}"
+                )
+            if expected_blob and actual_blob != expected_blob:
+                raise ValueError("downloaded config does not match the model snapshot")
+            config = json.loads(config_bytes)
+            if not isinstance(config, dict) or not isinstance(config.get("model_type"), str):
+                raise ValueError("downloaded config does not declare model_type")
+            temporary_path = config_path.with_name("config.json.imba-tmp")
+            temporary_path.write_bytes(config_bytes)
+            temporary_path.replace(config_path)
+            return True, f"recovered config.json from {repository_id}@{revision}"
+        except (OSError, URLError, ValueError, json.JSONDecodeError) as error:
+            errors.append(f"{repository_id}@{revision}: {error}")
+    return False, "could not recover matching config.json: " + "; ".join(errors)
 
 
 def profile_hardware(model_path: Optional[str | os.PathLike[str]] = None) -> HardwareProfile:

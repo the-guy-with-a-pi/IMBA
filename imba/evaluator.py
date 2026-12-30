@@ -32,23 +32,18 @@ def evaluate_model(
     """Generate fixed smoke-test answers and report latency and repetition."""
     try:
         import torch
+        import transformers
         from transformers import AutoModelForCausalLM, AutoTokenizer
     except ImportError as error:
         raise RuntimeError(
             "Evaluation requires torch and transformers to be installed."
         ) from error
 
-    dtype = {
-        "bfloat16": torch.bfloat16,
-        "float16": torch.float16,
-        "float32": torch.float32,
-        "bnb_4bit": torch.bfloat16,
-    }[plan.precision]
-    kwargs: Dict[str, Any] = {
-        "torch_dtype": dtype,
-        "low_cpu_mem_usage": True,
-        "device_map": plan.device_map,
-    }
+    from .model_loading import model_loading_kwargs
+
+    kwargs = model_loading_kwargs(
+        torch, plan.precision, plan.device_map, transformers.__version__
+    )
     if plan.quantization == "nf4":
         from transformers import BitsAndBytesConfig
 

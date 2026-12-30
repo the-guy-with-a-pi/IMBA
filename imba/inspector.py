@@ -25,19 +25,14 @@ def _inspection_worker(
 ) -> None:
     try:
         import torch
+        import transformers
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        dtype = {
-            "bfloat16": torch.bfloat16,
-            "float16": torch.float16,
-            "float32": torch.float32,
-            "bnb_4bit": torch.bfloat16,
-        }[plan["precision"]]
-        kwargs: Dict[str, Any] = {
-            "torch_dtype": dtype,
-            "low_cpu_mem_usage": True,
-            "device_map": plan["device_map"],
-        }
+        from .model_loading import model_loading_kwargs
+
+        kwargs = model_loading_kwargs(
+            torch, plan["precision"], plan["device_map"], transformers.__version__
+        )
         if plan.get("quantization") == "nf4":
             from transformers import BitsAndBytesConfig
 
@@ -76,7 +71,7 @@ def _inspection_worker(
             device = next(model.parameters()).device
             encoded = {key: value.to(device) for key, value in encoded.items()}
             with torch.no_grad():
-                model(**encoded)
+                model(**encoded, use_cache=False)
             del encoded
         for hook in hooks:
             hook.remove()

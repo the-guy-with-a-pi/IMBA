@@ -37,15 +37,16 @@ framework wheels are fetched from AMD's release-specific `repo.radeon.com`
 release rather than a generic pip package index; see
 [AMD's Windows PyTorch installation guide](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/windows/install-pytorch.html).
 
-To explicitly change or repair the runtime, run `launcher.exe` with one of:
+To explicitly change or repair the runtime, run the installed `IMBA.exe` with
+one of:
 
 ```powershell
-.\launcher.exe --reconfigure-gpu
-.\launcher.exe --backend auto
-.\launcher.exe --backend cuda
-.\launcher.exe --backend rocm-gfx110x
-.\launcher.exe --backend rocm-gfx120x
-.\launcher.exe --backend cpu
+.\IMBA.exe --reconfigure-gpu
+.\IMBA.exe --backend auto
+.\IMBA.exe --backend cuda
+.\IMBA.exe --backend rocm-gfx110x
+.\IMBA.exe --backend rocm-gfx120x
+.\IMBA.exe --backend cpu
 ```
 
 `--backend auto` is the default. Supported backend overrides are `cuda`,
@@ -66,9 +67,17 @@ python launcher.py --reconfigure-gpu --backend auto
 ```
 
 The launcher creates the same `%LOCALAPPDATA%\IMBA` environment and starts
-`app.py` with it. Select a local model directory containing `config.json` and
-the checkpoint weights in the Gradio UI. Reports are written to the selected
-output folder or, if omitted, beside the model.
+`app.py` with it. Enter a parent folder in **Search folder for models** and
+click **Find models** (or press Enter). IMBA recursively lists folders
+containing model checkpoint weights; choose the desired folder from **Model to
+inspect**. Folders without a valid matching `config.json` are still listed
+with a warning. IMBA first looks for that exact file in the local Hugging Face
+cache, then uses the cached snapshot revision and repository reference to
+download the matching `config.json` from Hugging Face. It checks the downloaded
+file against the snapshot manifest before saving it beside the weights. If
+neither source can be verified, IMBA leaves the model folder untouched and
+explains what prevented recovery. Reports are written to the selected output
+folder or, if omitted, beside the chosen model.
 
 ## Build the Windows installer
 

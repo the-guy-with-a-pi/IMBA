@@ -1,5 +1,5 @@
 #define AppName "IMBA"
-#define AppVersion "0.2.0"
+#define AppVersion "0.2.4"
 #define AppPublisher "IMBA"
 
 [Setup]
@@ -27,11 +27,11 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\imba\*.py"; DestDir: "{app}\imba"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\IMBA"; Filename: "{app}\launcher.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\IMBA"; Filename: "{app}\launcher.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\IMBA"; Filename: "{app}\IMBA.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\IMBA"; Filename: "{app}\IMBA.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Run]
-Filename: "{app}\launcher.exe"; Description: "Launch IMBA"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\IMBA.exe"; Description: "Launch IMBA"; Flags: nowait postinstall skipifsilent
